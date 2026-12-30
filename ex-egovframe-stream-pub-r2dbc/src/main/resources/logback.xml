@@ -44,6 +44,8 @@
 
         <!-- Kafka 프로듀서 설정(key=value) -->
         <producerConfig>bootstrap.servers=${KAFKA_BOOTSTRAP_SERVERS}</producerConfig>
+        <!-- 바인더와 동일하게 로그 발행용 클라이언트의 텔레메트리 전송 비활성화 -->
+        <producerConfig>enable.metrics.push=false</producerConfig>
 
         <topic>egov-logs</topic>
     </appender>
