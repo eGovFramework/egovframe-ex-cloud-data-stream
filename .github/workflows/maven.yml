@@ -1,0 +1,61 @@
+name: Maven CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        java: [17, 21, 25]
+    env:
+      KAFKA_ADVERTISED_HOST: localhost
+      KAFKA_BOOTSTRAP_SERVERS: localhost:9092
+      RABBITMQ_HOST: localhost
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+          cache: maven
+      - name: Start Kafka, RabbitMQ and MongoDB
+        run: |
+          export RABBITMQ_DEFAULT_PASS MONGO_ROOT_PASSWORD MONGO_PASSWORD
+          RABBITMQ_DEFAULT_PASS=$(openssl rand -hex 16)
+          MONGO_ROOT_PASSWORD=$(openssl rand -hex 16)
+          MONGO_PASSWORD=$(openssl rand -hex 16)
+          echo "::add-mask::$RABBITMQ_DEFAULT_PASS"
+          echo "::add-mask::$MONGO_PASSWORD"
+          echo "RABBITMQ_PASSWORD=$RABBITMQ_DEFAULT_PASS" >> "$GITHUB_ENV"
+          echo "MONGODB_URI=mongodb://com:$MONGO_PASSWORD@localhost:27017/com" >> "$GITHUB_ENV"
+
+          docker network create egov-network
+          docker compose -f DOCKER/apache-kafka/docker-compose.yml up -d
+          docker compose -f DOCKER/rabbitmq/docker-compose.yml up -d
+          docker compose -f DOCKER/mongodb/docker-compose.yml up --wait --wait-timeout 120
+          docker exec rabbitmq rabbitmqctl await_startup --timeout 90
+          for topic in line-topic db-topic api-topic; do
+            docker exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 \
+              --create --topic "$topic" --partitions 1 --replication-factor 1
+          done
+      - name: Verify basic producer
+        working-directory: egovframe-cloud-stream-test
+        run: mvn -B -ntp -DfailIfNoTests=true clean verify
+      - name: Verify R2DBC publisher
+        working-directory: ex-egovframe-stream-pub-r2dbc
+        # Start the binding without polling the external train API during context tests.
+        run: >-
+          mvn -B -ntp -DfailIfNoTests=true
+          -Dspring.cloud.stream.bindings.trainApiProducer-out-0.producer.poller.initial-delay=1h
+          clean verify
+      - name: Verify MongoDB subscriber
+        working-directory: ex-egovframe-stream-sub-mongodb
+        run: mvn -B -ntp -DfailIfNoTests=true clean verify
+      - name: Reject skipped tests
+        run: |
+          awk '/<skipped/ { print "Skipped test in " FILENAME; exit 1 }' */target/surefire-reports/TEST-*.xml
